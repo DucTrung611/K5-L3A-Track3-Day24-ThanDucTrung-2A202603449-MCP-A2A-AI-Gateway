@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>case-review · demo host</title>
+<style>
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color:#1c2430; background:#eef1f5; }
+  header { padding:10px 16px; background:#1a3355; color:#fff; display:flex; gap:12px; align-items:center; }
+  header h1 { font-size:15px; margin:0; font-weight:600; }
+  header span { opacity:.75; font-size:12px; }
+  .wrap { display:grid; grid-template-columns:300px 1fr; gap:12px; padding:12px; }
+  aside { background:#fff; border:1px solid #dfe4ea; border-radius:8px; overflow:auto; max-height:calc(100vh - 70px); }
+  aside button { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid #eef1f5; background:#fff; padding:7px 10px; font:inherit; cursor:pointer; }
+  aside button:hover, aside button.active { background:#e8f0fe; }
+  aside small { color:#5d6b7a; display:block; }
+  section { background:#fff; border:1px solid #dfe4ea; border-radius:8px; padding:4px; }
+  iframe { width:100%; border:0; min-height:300px; }
+  #log { font:12px ui-monospace, Consolas, monospace; color:#5d6b7a; padding:6px 10px; white-space:pre-wrap; max-height:120px; overflow:auto; }
+</style>
+</head>
+<body>
+<header><h1>Demo MCP Apps host</h1><span>tool review_case → ui://case-review/review.html (iframe sandbox, JSON-RPC qua postMessage)</span></header>
+<div class="wrap">
+  <aside id="cases"></aside>
+  <section>
+    <iframe id="app" sandbox="allow-scripts" title="case-review app"></iframe>
+    <div id="log"></div>
+  </section>
+</div>
+<script>
+(() => {
+  "use strict";
+  const frame = document.getElementById("app");
+  const log = (line) => { const el = document.getElementById("log"); el.textContent = (line + "\n" + el.textContent).slice(0, 4000); };
+  let selected = null, ready = false, appHtml = null;
+
+  async function callTool(name, args) {
+    const res = await fetch("/api/call", { method: "POST", headers: { "content-type": "application/json" },
+                                           body: JSON.stringify({ name, arguments: args }) });
+    return res.json();
+  }
+  const toApp = (message) => frame.contentWindow.postMessage({ jsonrpc: "2.0", ...message }, "*");
+
+  async function showCase(caseId) {
+    selected = caseId;
+    for (const b of document.querySelectorAll("aside button")) b.classList.toggle("active", b.dataset.id === caseId);
+    if (!ready) return;
+    toApp({ method: "ui/notifications/tool-input", params: { arguments: { case_id: caseId } } });
+    const result = await callTool("review_case", { case_id: caseId });
+    log("review_case(" + caseId + ") → isError=" + Boolean(result.isError));
+    toApp({ method: "ui/notifications/tool-result", params: result });
+  }
+
+  window.addEventListener("message", async (event) => {
+    if (event.source !== frame.contentWindow) return;
+    const msg = event.data || {};
+    if (msg.method === "ui/initialize") {
+      log("← ui/initialize " + JSON.stringify(msg.params.appInfo || {}));
+      toApp({ id: msg.id, result: { protocolVersion: msg.params.protocolVersion,
+              hostInfo: { name: "case-review-demo-host", version: "1.0.0" },
+              hostCapabilities: { serverTools: {} }, hostContext: { theme: "light" } } });
+    } else if (msg.method === "ui/notifications/initialized") {
+      log("← ui/notifications/initialized");
+      ready = true;
+      if (selected) showCase(selected);
+    } else if (msg.method === "tools/call") {
+      log("← tools/call " + msg.params.name + " " + JSON.stringify(msg.params.arguments));
+      const result = await callTool(msg.params.name, msg.params.arguments);
+      toApp({ id: msg.id, result });
+    } else if (msg.method === "ui/notifications/size-changed") {
+      frame.style.height = Math.max(300, msg.params.height + 8) + "px";
+    }
+  });
+
+  (async () => {
+    appHtml = (await (await fetch("/api/resource")).json()).text;
+    frame.srcdoc = appHtml;
+    const list = (await callTool("list_cases", {})).structuredContent.cases;
+    const aside = document.getElementById("cases");
+    for (const c of list) {
+      const b = document.createElement("button");
+      b.dataset.id = c.case_id;
+      b.textContent = c.case_id;
+      const s = document.createElement("small");
+      s.textContent = c.primary_issue + " · " + c.refund_brl + " BRL · conf " + c.confidence;
+      b.appendChild(s);
+      b.addEventListener("click", () => showCase(c.case_id));
+      aside.appendChild(b);
+    }
+    const first = new URLSearchParams(location.search).get("case") || (list[0] && list[0].case_id);
+    if (first) showCase(first);
+  })();
+})();
+</script>
+</body>
+</html>
